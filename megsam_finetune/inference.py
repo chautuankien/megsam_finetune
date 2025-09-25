@@ -60,8 +60,10 @@ class SAMForInference(keras.Model):
 
     def call(self, inputs, training=False):
         outs = self.sam(inputs, training=training)
-        print("SAMForInference.call: outs keys =", outs.keys())
-        return outs["masks"]  # Shape: (B, 4, 256, 256)
+        return {
+            "masks": outs["masks"],      # Shape: (B, 4, 256, 256)
+            "iou_pred": outs["iou_pred"] # Shape: (B, 4) - IoU predictions for 4 masks
+        }
 
 def build_model(weights_path: Optional[str] = None):
     """Build SAM model + preprocessor and warm‑up on the selected device.
@@ -150,6 +152,8 @@ def run_medsam_on_box(infer_model, preproc, img_rgb_uint8: np.ndarray,
     overlay_rgb: H×W×3 uint8 (overlay visualization)
     prob_float: H×W float32 probability map (0..1)
     mask_u8: H×W uint8 binary mask {0,255}
+    iou_scores: list of 4 IoU prediction scores
+    best_iou: float, highest IoU score among 4 proposals
     """
     H, W = img_rgb_uint8.shape[:2]
 
@@ -184,13 +188,22 @@ def run_medsam_on_box(infer_model, preproc, img_rgb_uint8: np.ndarray,
     }
 
     # 4) Run forward → 4 proposal logits → choose best‑of‑4
-    logits4 = infer_model(batched_inputs, training=False)   # (1,4,256,256)
-    logits_best = tf.reduce_max(logits4, axis=1)            # (1,256,256)
+    outputs = infer_model(batched_inputs, training=False)   
+    logits4 = outputs["masks"]                              # (1,4,256,256)
+    iou_pred4 = outputs["iou_pred"]                         # (1,4)
+
+    # Extract IoU scores and find best mask based on IoU
+    iou_scores = iou_pred4[0].numpy().tolist()  # Convert to list of 4 floats
+    best_mask_idx = tf.argmax(iou_pred4[0])     # Index of highest IoU
+    best_iou = float(iou_scores[best_mask_idx])
+
+    # Use best mask instead of max logits
+    logits_best = logits4[0, best_mask_idx, ...]  # (256,256)
     
     # Resize to original image size and apply sigmoid
     logits_resized = tf.image.resize(
         logits_best[..., tf.newaxis], (H, W), method="bilinear"
-    )[0, ..., 0]  # (H,W)
+    )[..., 0]  # (H,W)
     prob_float = tf.nn.sigmoid(logits_resized).numpy().astype(np.float32)
     
     # 5) Threshold → binary mask {0,255}
@@ -199,7 +212,7 @@ def run_medsam_on_box(infer_model, preproc, img_rgb_uint8: np.ndarray,
     # Create overlay
     overlay = overlay_mask(img_rgb_uint8, mask_binary)
     
-    return overlay, prob_float, mask_binary
+    return overlay, prob_float, mask_binary, iou_scores, best_iou
 
 # ===== Gradio helpers =====
 # The UI collects exactly two clicks on the image: TL then BR.
@@ -274,9 +287,9 @@ def on_segment(img: np.ndarray, clicks: List[Tuple[int,int]], thresh: float,
     global _sam, _infer_model, _preproc
     
     if img is None:
-        return None, None, "Please upload an image.", ""
+        return None, None, "Please upload an image.", "", ""
     if clicks is None or len(clicks) < 2:
-        return None, None, "Please set a box: click top-left then bottom-right.", ""
+        return None, None, "Please set a box: click top-left then bottom-right.", "", ""
 
     # Optionally load new weights from uploaded file
     status_msg = ""
@@ -295,7 +308,7 @@ def on_segment(img: np.ndarray, clicks: List[Tuple[int,int]], thresh: float,
     try:
         # Run inference
         t0 = time.time()
-        overlay, prob_map, mask = run_medsam_on_box(
+        overlay, prob_map, mask, iou_scores, best_iou = run_medsam_on_box(
             _infer_model, _preproc, img, (x1, y1, x2, y2), thresh
         )
         dt = time.time() - t0
@@ -305,13 +318,16 @@ def on_segment(img: np.ndarray, clicks: List[Tuple[int,int]], thresh: float,
         temp_path = f"/tmp/mask_{int(time.time())}.png"
         mask_pil.save(temp_path)
 
+        # Format IoU information
+        iou_info = f"IoU Predictions: {[f'{score:.3f}' for score in iou_scores]}\nBest IoU: {best_iou:.3f}"
+
         final_msg = f"✓ Segmentation complete in {dt*1000:.1f}ms. {status_msg}".strip()
         box_info = f"Box: TL=({x1},{y1}), BR=({x2},{y2}), Size={x2-x1}×{y2-y1}"
-        
-        return overlay, temp_path, final_msg, box_info
+
+        return overlay, temp_path, final_msg, box_info, iou_info
 
     except Exception as e:
-        return None, None, f"❌ Segmentation failed: {str(e)}", ""
+        return None, None, f"❌ Segmentation failed: {str(e)}", "", ""
     
 # ===== Build model once (global) =====
 print("Loading SAM model...")
@@ -381,6 +397,13 @@ with gr.Blocks(title="MedSAM Inference - Box Prompt", theme=gr.themes.Soft()) as
                 type="numpy", 
                 label="✨ Segmentation Result"
             )
+
+            iou_display = gr.Textbox(
+                label="📊 IoU Predictions",
+                value="",
+                interactive=False,
+                lines=3
+            )
             
             mask_download = gr.File(
                 label="💾 Download Binary Mask (PNG)"
@@ -405,7 +428,7 @@ with gr.Blocks(title="MedSAM Inference - Box Prompt", theme=gr.themes.Soft()) as
     btn_segment.click(
         fn=on_segment,
         inputs=[img_input, clicks_state, threshold_slider, weights_upload],
-        outputs=[result_display, mask_download, status_display, box_info_display]
+        outputs=[result_display, mask_download, status_display, box_info_display, iou_display]
     )
 
 if __name__ == "__main__":
