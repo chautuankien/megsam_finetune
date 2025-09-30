@@ -4,7 +4,7 @@ import csv
 import shutil
 
 def split_dataset(input_dir, out_dir, seed=42,
-                  train_ratio=0.75, val_ratio=0.10, test_ratio=0.15):
+                  train_ratio=0.75, val_ratio=0.10, test_ratio=0.15, max_folders=None):
     """
     Split dataset into train/val/test and copy patient folders with CT and SEG data.
 
@@ -20,11 +20,14 @@ def split_dataset(input_dir, out_dir, seed=42,
         Ratios for splitting dataset.
     """
 
+
     # Collect all patient folders
     patients = [d for d in os.listdir(input_dir) if d.startswith("LUNG1-")]
     patients.sort()
-    num_patients = len(patients[:200])
-    print(f"Found {num_patients} patients.")
+    if max_folders is not None:
+        patients = patients[:max_folders]
+    num_patients = len(patients)
+    print(f"Found {num_patients} patients (using max_folders={max_folders}).")
 
     # Shuffle patients with seed
     random.seed(seed)
@@ -46,11 +49,13 @@ def split_dataset(input_dir, out_dir, seed=42,
     csv_path = os.path.join(out_dir, "dataset_split.csv")
     os.makedirs(out_dir, exist_ok=True)
 
+    # Ghi vào CSV, sort patient_id theo split
     with open(csv_path, "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["patient_id", "split", "seed"])
-        for split, plist in splits.items():
-            for pid in plist:
+        for split in ["train", "val", "test"]:
+            plist = splits[split]
+            for pid in sorted(plist):
                 writer.writerow([pid, split, seed])
 
     print(f"✅ Saved split index to {csv_path}")
@@ -90,5 +95,6 @@ def split_dataset(input_dir, out_dir, seed=42,
 # Example usage
 if __name__ == "__main__":
     input_dir = "/Users/chautuankien/Library/Mobile Documents/com~apple~CloudDocs/Projects/Study/Projects/medical_dataset/NSCLC-Radiomics/manifest-1603198545583/NSCLC-Radiomics"
-    out_dir = "/Users/chautuankien/Library/Mobile Documents/com~apple~CloudDocs/Projects/Study/Projects/medical_dataset/NSCLC-Radiomics/manifest-1603198545583/data_splits"
-    split_dataset(input_dir, out_dir, seed=42)
+    out_dir = "/Users/chautuankien/Library/Mobile Documents/com~apple~CloudDocs/Projects/Study/Projects/medical_dataset/NSCLC-Radiomics/manifest-1603198545583/test_splits"
+    # Ví dụ: chỉ split cho 200 folder đầu tiên
+    split_dataset(input_dir, out_dir, seed=42, max_folders=10)
