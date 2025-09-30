@@ -1,2 +1,9 @@
 .DS_Store
 checkpoints/
+cvc_split/
+samples/
+inputs/
+outputs/
+**/__pycache__/**
+test.ipynb
+.vscode

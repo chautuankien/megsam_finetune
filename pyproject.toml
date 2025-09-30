@@ -18,8 +18,14 @@ dependencies = [
     "tensorflow (==2.19)",
     "keras-hub (>=0.22.2,<0.23.0)",
     "tensorflow-metal (>=1.2.0,<2.0.0)",
+    "pydicom (>=3.0.1,<4.0.0)",
+    "pandas (>=2.3.2,<3.0.0)",
+    "highdicom (>=0.26.1,<0.27.0)",
+    "simpleitk (>=2.5.2,<3.0.0)",
 ]
 
+[tool.poetry]
+packages = [{include = "megsam_finetune"}]
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]
